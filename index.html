@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arabic Colors Voice Test</title>
+<style>
+body{background:#000;color:#ff0;font:1.4rem/1.6 "Trebuchet MS",sans-serif;text-align:center;max-width:34rem;margin:auto;padding:1rem}
+button,input{font:inherit;min-height:3.5rem;background:#000;color:#ff0;border:3px solid #ff0;border-radius:1rem;box-sizing:border-box}
+button,input{width:100%;margin:.4rem 0}:focus-visible{outline:5px solid #fff}
+</style></head><body>
+<h1>Grade 2, Section B: voice test</h1>
+<label for="name">Student name or roll number</label><input id="name" maxlength="30">
+<button id="start">Start test</button>
+<button id="speak">Speak answer</button>
+<button id="repeat">Repeat question</button>
+<p id="status" role="status">Enter your name and press Start test. Parent consent is needed: the child's voice is sent to Groq.</p>
+<script>
+const COLORS = [['أَحْمَر','Red'],['أَزْرَق','Blue'],['أَخْضَر','Green'],['أَصْفَر','Yellow'],['أَبْيَض','White'],
+ ['أَسْوَد','Black'],['بُرْتُقَالِي','Orange'],['وَرْدِي','Pink'],['بَنَفْسَجِي','Purple'],['بُنِّي','Brown']];
+const $ = id => document.getElementById(id), synth = window.speechSynthesis;
+let list = [], n = 0, marks = 0, open = false, recorder, timer, last = '';
+const clean = s => s.replace(/[\u064B-\u0652]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/[^\p{L}\s]/gu,'');
+
+function tell(text) {
+  last = text; $('status').textContent = text;
+  if (!synth) return;
+  synth.cancel();
+  for (const part of text.split(/([\u0600-\u06FF]+)/).filter(p => /[\p{L}\p{N}]/u.test(p))) {
+    const u = new SpeechSynthesisUtterance(part);
+    u.lang = /[\u0600-\u06FF]/.test(part) ? 'ar-SA' : 'en-US'; u.rate = .8; synth.speak(u);
+  }
+}
+function ask(before = '') {
+  if (n === list.length) { open = false; return tell(`${before} Test finished. ${$('name').value} got ${marks} out of ${list.length} marks.`); }
+  open = true;
+  tell(`${before} Question ${n + 1}. What is ${list[n][1]} in Arabic? Press Speak answer.`);
+  $('speak').focus();
+}
+$('start').onclick = () => {
+  list = [...COLORS].sort(() => Math.random() - .5); n = marks = 0; ask();
+};
+// Press once to record, press again to stop (stops by itself after 5 seconds)
+$('speak').onclick = async () => {
+  if (recorder?.state === 'recording') return recorder.stop();
+  if (!open) return tell('Press Start test first.');
+  synth?.cancel();
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); recorder = new MediaRecorder(stream); }
+  catch { return tell('Microphone is blocked. Allow it in the browser settings and reload.'); }
+  const chunks = [];
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = async () => {
+    clearTimeout(timer); stream.getTracks().forEach(t => t.stop());
+    open = false; $('status').textContent = 'Checking';
+    const type = recorder.mimeType;
+    try {
+      const audio = await new Promise(done => { const f = new FileReader(); f.onload = () => done(f.result.split(',')[1]); f.readAsDataURL(new Blob(chunks, {type})); });
+      const r = await fetch('/api/transcribe', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({audio, type}), signal: AbortSignal.timeout(20000)});
+      if (!r.ok) throw new Error(r.status);
+      const heard = (await r.json()).text;
+      const [ar, en] = list[n], words = clean(heard).split(/\s+/);
+      const right = words.includes(clean(ar)) || words.includes('ال' + clean(ar));
+      if (right) marks++;
+      n++;
+      ask(right ? 'Excellent! Correct.' : `Good try! ${en} is ${ar} .`);
+    } catch { open = true; tell('I could not check your answer. Press Speak answer and try again.'); }
+  };
+  recorder.start(); $('status').textContent = 'Listening. Speak now.';
+  timer = setTimeout(() => recorder.state === 'recording' && recorder.stop(), 5000);
+};
+$('repeat').onclick = () => tell(last);
+</script></body></html>
